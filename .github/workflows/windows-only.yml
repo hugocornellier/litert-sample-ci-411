@@ -59,8 +59,8 @@ jobs:
         run: |
           rm -rf C:/f
           git clone -q --depth 1 --branch 3.47.9 https://github.com/flutter/flutter.git C:/f
-          echo "C:/f/bin" >> "$GITHUB_PATH"
-          export PATH="C:/f/bin:$PATH"
+          echo 'C:\f\bin' >> "$GITHUB_PATH"
+          export PATH="/c/f/bin:$PATH"
           flutter config --no-analytics --no-cli-animations
           flutter --version
 
