@@ -1,0 +1,80 @@
+name: Windows Full Test + Release
+
+on:
+  push:
+    branches:
+      - ci/three-flutter-samples-win
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: three-flutter-samples-win-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASE_SHA: '82da6f88f89fe4f570ba4c9fec5bd572ca6152ef'
+
+jobs:
+  windows:
+    name: "Windows Test + Release (${{ matrix.sample }})"
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [face_detection, image_segmentation, image_classification]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Disable CRLF conversion
+        run: git config --global core.autocrlf false
+
+      - name: Checkout patches
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: self
+          persist-credentials: false
+
+      - name: Checkout upstream litert-samples base into short path C:/s
+        run: |
+          rm -rf C:/s
+          git init C:/s
+          git -C C:/s remote add origin https://github.com/google-ai-edge/litert-samples.git
+          git -C C:/s sparse-checkout init --no-cone
+          cat <<'EOF' > C:/s/.git/info/sparse-checkout
+          /.gitignore
+          /.github/workflows/
+          /samples/litert/README.md
+          /samples/litert/image_segmentation/README.md
+          /samples/litert/image_classification/README.md
+          EOF
+          git -C C:/s fetch --depth 1 --filter=blob:none origin "$BASE_SHA"
+          git -C C:/s checkout FETCH_HEAD
+          git -C C:/s apply "$PWD/self/patches/${{ matrix.sample }}.patch"
+
+      - name: Set up Flutter 3.47.9 via git clone (avoids windows-2025 missing unzip)
+        run: |
+          rm -rf C:/f
+          git clone -q --depth 1 --branch 3.47.9 https://github.com/flutter/flutter.git C:/f
+          echo "C:/f/bin" >> "$GITHUB_PATH"
+          export PATH="C:/f/bin:$PATH"
+          flutter config --no-analytics --no-cli-animations
+          flutter --version
+
+      - name: Fetch models, analyze, test, build Windows release
+        working-directory: C:/s/samples/litert/${{ matrix.sample }}/flutter
+        run: |
+          if [ "${{ matrix.sample }}" = "image_classification" ]; then sleep 45; fi
+          grep -q '"3.47.9"' .fvmrc
+          sh tool/fetch_models.sh
+          sh tool/fetch_models.sh --check
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter config --enable-windows-desktop
+          flutter build windows --release
+          ls -lh build/windows/x64/runner/Release/
+          find build/windows/x64/runner/Release/ -iname '*litert*' -o -iname '*dartcv*'
