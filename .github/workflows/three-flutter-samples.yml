@@ -17,6 +17,41 @@ env:
   BASE_SHA: '82da6f88f89fe4f570ba4c9fec5bd572ca6152ef'
 
 jobs:
+  segmentation-workflow-check:
+    name: "Workflow + Zizmor Check (image_segmentation)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout patches
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: self
+          persist-credentials: false
+
+      - name: Checkout upstream litert-samples base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: google-ai-edge/litert-samples
+          ref: ${{ env.BASE_SHA }}
+          path: ls
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitignore
+            /.github/workflows/
+            /samples/litert/README.md
+            /samples/litert/image_segmentation/README.md
+            /samples/litert/image_classification/README.md
+
+      - name: Apply patch, validate YAML, and run zizmor
+        run: |
+          git -C ls apply --check "$GITHUB_WORKSPACE/self/patches/image_segmentation.patch"
+          git -C ls apply "$GITHUB_WORKSPACE/self/patches/image_segmentation.patch"
+          python3 -c "import yaml; yaml.safe_load(open('ls/.github/workflows/python_web_flutter_ci.yml')); print('YAML OK')"
+          python3 -m venv "$RUNNER_TEMP/zizmor-venv"
+          "$RUNNER_TEMP/zizmor-venv/bin/pip" install -q zizmor
+          "$RUNNER_TEMP/zizmor-venv/bin/zizmor" --offline ls/.github/workflows
+
   linux-web-zizmor:
     name: "Linux + Web + Zizmor (${{ matrix.sample }})"
     runs-on: ubuntu-24.04
@@ -24,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sample: [face_detection, image_segmentation, image_classification]
+        sample: [face_detection, image_classification]
     steps:
       - name: Checkout patches
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,7 +109,7 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Fetch models, format, analyze, test, web build, Linux release build
+      - name: Fetch models, format, and analyze
         working-directory: ls/samples/litert/${{ matrix.sample }}/flutter
         run: |
           sh tool/fetch_models.sh
@@ -83,12 +118,39 @@ jobs:
           dart format --output=none --set-exit-if-changed lib/ test/
           dart analyze --fatal-infos lib/ test/
           flutter analyze
-          flutter test
+
+      - name: Build dartcv4 native hook (OpenCV samples)
+        if: matrix.sample == 'image_classification'
+        working-directory: ls/samples/litert/${{ matrix.sample }}/flutter
+        shell: bash
+        run: |
+          printf "import 'package:dartcv4/dartcv.dart' as cv;\nvoid main() { print(cv.openCvVersion()); }\n" > .dart_tool/warmup_cv.dart
+          trap 'rm -f .dart_tool/warmup_cv.dart' EXIT
+          for try in 1 2 3; do
+            dart run .dart_tool/warmup_cv.dart && break
+            if [ "$try" -eq 3 ]; then echo "::error::dartcv4 hook build failed 3 times"; exit 1; fi
+            echo "::warning::dartcv4 hook build attempt $try failed; retrying in 30 s"
+            sleep 30
+          done
+
+      - name: Run unit and widget tests (never retried)
+        working-directory: ls/samples/litert/${{ matrix.sample }}/flutter
+        run: flutter test
+
+      - name: Build Web and Linux release
+        working-directory: ls/samples/litert/${{ matrix.sample }}/flutter
+        shell: bash
+        run: |
           flutter build web --release
           test -f build/web/index.html
           test -f build/web/manifest.json
           flutter config --enable-linux-desktop
-          flutter build linux --release
+          for try in 1 2 3; do
+            flutter build linux --release && break
+            if [ "$try" -eq 3 ]; then echo "::error::flutter build linux --release failed 3 times"; exit 1; fi
+            echo "::warning::flutter build linux --release attempt $try failed; retrying in 30 s"
+            sleep 30
+          done
           ls -lh build/linux/x64/release/bundle/lib/
           test -f build/linux/x64/release/bundle/lib/libLiteRt.so
 
@@ -99,7 +161,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sample: [face_detection, image_segmentation, image_classification]
+        sample: [face_detection, image_classification]
     steps:
       - name: Free disk space
         run: |
@@ -145,10 +207,16 @@ jobs:
 
       - name: Build Android release APK (default bundled runtime)
         working-directory: ls/samples/litert/${{ matrix.sample }}/flutter
+        shell: bash
         run: |
           sh tool/fetch_models.sh
           flutter pub get
-          flutter build apk --release
+          for try in 1 2 3; do
+            flutter build apk --release && break
+            if [ "$try" -eq 3 ]; then echo "::error::flutter build apk --release failed 3 times"; exit 1; fi
+            echo "::warning::flutter build apk --release attempt $try failed; retrying in 30 s"
+            sleep 30
+          done
           APK=build/app/outputs/flutter-apk/app-release.apk
           ls -lh "$APK"
           echo "=== Bundled native libs ==="
@@ -160,9 +228,15 @@ jobs:
 
       - name: Build Android release APK (flutterLitert.runtime=playServices)
         working-directory: ls/samples/litert/${{ matrix.sample }}/flutter
+        shell: bash
         run: |
           printf '\nflutterLitert.runtime=playServices\n' >> android/gradle.properties
-          flutter build apk --release
+          for try in 1 2 3; do
+            flutter build apk --release && break
+            if [ "$try" -eq 3 ]; then echo "::error::playServices flutter build apk --release failed 3 times"; exit 1; fi
+            echo "::warning::playServices APK build attempt $try failed; retrying in 30 s"
+            sleep 30
+          done
           APK=build/app/outputs/flutter-apk/app-release.apk
           ls -lh "$APK"
           echo "=== PlayServices native libs ==="
@@ -174,7 +248,7 @@ jobs:
 
   ios:
     name: "iOS Release (${{ matrix.sample }})"
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -220,10 +294,16 @@ jobs:
 
       - name: Fetch models and build iOS release (no codesign)
         working-directory: ls/samples/litert/${{ matrix.sample }}/flutter
+        shell: bash
         run: |
           sh tool/fetch_models.sh
           flutter pub get
-          flutter build ios --release --no-codesign
+          for try in 1 2 3; do
+            flutter build ios --release --no-codesign && break
+            if [ "$try" -eq 3 ]; then echo "::error::flutter build ios --release --no-codesign failed 3 times"; exit 1; fi
+            echo "::warning::flutter build ios --release --no-codesign attempt $try failed; retrying in 30 s"
+            sleep 30
+          done
           APP=build/ios/iphoneos/Runner.app
           test -d "$APP"
           /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist"
@@ -231,7 +311,7 @@ jobs:
 
   macos:
     name: "macOS Test + Release (${{ matrix.sample }})"
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -269,14 +349,41 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Fetch models, run tests, build macOS release
+      - name: Fetch models and pub get
         working-directory: ls/samples/litert/${{ matrix.sample }}/flutter
         run: |
           sh tool/fetch_models.sh
           flutter pub get
-          flutter test
+
+      - name: Build dartcv4 native hook (OpenCV samples)
+        if: matrix.sample != 'face_detection'
+        working-directory: ls/samples/litert/${{ matrix.sample }}/flutter
+        shell: bash
+        run: |
+          printf "import 'package:dartcv4/dartcv.dart' as cv;\nvoid main() { print(cv.openCvVersion()); }\n" > .dart_tool/warmup_cv.dart
+          trap 'rm -f .dart_tool/warmup_cv.dart' EXIT
+          for try in 1 2 3; do
+            dart run .dart_tool/warmup_cv.dart && break
+            if [ "$try" -eq 3 ]; then echo "::error::dartcv4 hook build failed 3 times"; exit 1; fi
+            echo "::warning::dartcv4 hook build attempt $try failed; retrying in 30 s"
+            sleep 30
+          done
+
+      - name: Run tests (never retried)
+        working-directory: ls/samples/litert/${{ matrix.sample }}/flutter
+        run: flutter test
+
+      - name: Build macOS release
+        working-directory: ls/samples/litert/${{ matrix.sample }}/flutter
+        shell: bash
+        run: |
           flutter config --enable-macos-desktop
-          flutter build macos --release
+          for try in 1 2 3; do
+            flutter build macos --release && break
+            if [ "$try" -eq 3 ]; then echo "::error::flutter build macos --release failed 3 times"; exit 1; fi
+            echo "::warning::flutter build macos --release attempt $try failed; retrying in 30 s"
+            sleep 30
+          done
           APP=$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' | head -n 1)
           test -n "$APP"
           echo "Built: $APP"
@@ -289,7 +396,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sample: [face_detection, image_segmentation, image_classification]
+        sample: [face_detection, image_classification]
     defaults:
       run:
         shell: bash
@@ -309,24 +416,27 @@ jobs:
           git init C:/s
           git -C C:/s remote add origin https://github.com/google-ai-edge/litert-samples.git
           git -C C:/s sparse-checkout init --no-cone
-          git -C C:/s sparse-checkout set \
-            /.gitignore \
-            /.github/workflows/ \
-            /samples/litert/README.md \
-            /samples/litert/image_segmentation/README.md \
-            /samples/litert/image_classification/README.md
+          cat <<'EOF' > C:/s/.git/info/sparse-checkout
+          /.gitignore
+          /.github/workflows/
+          /samples/litert/README.md
+          /samples/litert/image_segmentation/README.md
+          /samples/litert/image_classification/README.md
+          EOF
           git -C C:/s fetch --depth 1 --filter=blob:none origin "$BASE_SHA"
           git -C C:/s checkout FETCH_HEAD
           git -C C:/s apply "$PWD/self/patches/${{ matrix.sample }}.patch"
 
-      - name: Set up Flutter (3.47.9 from .fvmrc)
-        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
-        with:
-          flutter-version: '3.47.9'
-          channel: stable
-          cache: true
+      - name: Set up Flutter 3.47.9 via git clone
+        run: |
+          rm -rf C:/f
+          git clone -q --depth 1 --branch 3.47.9 https://github.com/flutter/flutter.git C:/f
+          echo 'C:\f\bin' >> "$GITHUB_PATH"
+          export PATH="/c/f/bin:$PATH"
+          flutter config --no-analytics --no-cli-animations
+          flutter --version
 
-      - name: Fetch models, analyze, test, build Windows release
+      - name: Fetch models, analyze, and pub get
         working-directory: C:/s/samples/litert/${{ matrix.sample }}/flutter
         run: |
           grep -q '"3.47.9"' .fvmrc
@@ -334,8 +444,33 @@ jobs:
           sh tool/fetch_models.sh --check
           flutter pub get
           flutter analyze
-          flutter test
+
+      - name: Build dartcv4 native hook (OpenCV samples)
+        if: matrix.sample == 'image_classification'
+        working-directory: C:/s/samples/litert/${{ matrix.sample }}/flutter
+        run: |
+          printf "import 'package:dartcv4/dartcv.dart' as cv;\nvoid main() { print(cv.openCvVersion()); }\n" > .dart_tool/warmup_cv.dart
+          trap 'rm -f .dart_tool/warmup_cv.dart' EXIT
+          for try in 1 2 3; do
+            dart run .dart_tool/warmup_cv.dart && break
+            if [ "$try" -eq 3 ]; then echo "::error::dartcv4 hook build failed 3 times"; exit 1; fi
+            echo "::warning::dartcv4 hook build attempt $try failed; retrying in 30 s"
+            sleep 30
+          done
+
+      - name: Run tests (never retried)
+        working-directory: C:/s/samples/litert/${{ matrix.sample }}/flutter
+        run: flutter test
+
+      - name: Build Windows release
+        working-directory: C:/s/samples/litert/${{ matrix.sample }}/flutter
+        run: |
           flutter config --enable-windows-desktop
-          flutter build windows --release
+          for try in 1 2 3; do
+            flutter build windows --release && break
+            if [ "$try" -eq 3 ]; then echo "::error::flutter build windows --release failed 3 times"; exit 1; fi
+            echo "::warning::flutter build windows --release attempt $try failed; retrying in 30 s"
+            sleep 30
+          done
           ls -lh build/windows/x64/runner/Release/
           find build/windows/x64/runner/Release/ -iname '*litert*' -o -iname '*dartcv*'

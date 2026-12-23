@@ -239,7 +239,7 @@ index 00000000..ad978285
 +    - 'ios/Runner.xcodeproj/project.pbxproj'
 diff --git a/samples/litert/face_detection/flutter/README.md b/samples/litert/face_detection/flutter/README.md
 new file mode 100644
-index 00000000..fb2123ef
+index 00000000..cbfe596a
 --- /dev/null
 +++ b/samples/litert/face_detection/flutter/README.md
 @@ -0,0 +1,154 @@
@@ -298,9 +298,9 @@ index 00000000..fb2123ef
 +| --- | --- | --- | --- | --- |
 +| Android | `camera` (CameraX, `yuv420`) | `minSdk 24` (LiteRT 2.4.1) | `arm64-v8a`, `x86_64`, `armeabi-v7a` (CPU only) | 32-bit `x86` |
 +| iOS | `camera` (AVFoundation, NV12) | iOS 15.0+ (LiteRT 2.4.1 + Metal) | `arm64` device, `arm64` simulator | `x86_64` simulator |
-+| macOS | `camera_desktop` `^2.0.0` (AVFoundation) | macOS 12.0+ (LiteRT 2.4.1 + Metal) | `arm64`, `x86_64` | None |
-+| Windows | `camera_desktop` `^2.0.0` (Media Foundation) | LiteRT 2.4.1 + WebGPU (Dawn/D3D12) | `x86_64` | `arm64` |
-+| Linux | `camera_desktop` `^2.0.0` (GStreamer + V4L2)* | LiteRT 2.4.1 + WebGPU | `x86_64` | `arm64` (Raspberry Pi / Jetson / VENTUNO Q)† |
++| macOS | `camera_desktop` `^3.0.0` (AVFoundation) | macOS 12.0+ (LiteRT 2.4.1 + Metal) | `arm64`, `x86_64` | None |
++| Windows | `camera_desktop` `^3.0.0` (Media Foundation) | LiteRT 2.4.1 + WebGPU (Dawn/D3D12) | `x86_64` | `arm64` |
++| Linux | `camera_desktop` `^3.0.0` (GStreamer + V4L2)* | LiteRT 2.4.1 + WebGPU | `x86_64` | `arm64` (Raspberry Pi / Jetson / VENTUNO Q)† |
 +| Web | `getUserMedia` + `<video>` element | LiteRT.js 2.6.0 (loaded from jsDelivr at runtime) | Modern browsers (WebGPU on Chromium 113+, WASM elsewhere) | None |
 +
 +\* On Debian/Ubuntu Linux, `camera_desktop` requires GStreamer development
@@ -4313,10 +4313,10 @@ index 00000000..9360a51b
 +}
 diff --git a/samples/litert/face_detection/flutter/lib/native/live_camera_screen.dart b/samples/litert/face_detection/flutter/lib/native/live_camera_screen.dart
 new file mode 100644
-index 00000000..812eda50
+index 00000000..145cf9e6
 --- /dev/null
 +++ b/samples/litert/face_detection/flutter/lib/native/live_camera_screen.dart
-@@ -0,0 +1,535 @@
+@@ -0,0 +1,542 @@
 +// Copyright 2026 The Google AI Edge Authors. All Rights Reserved.
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -4612,7 +4612,12 @@ index 00000000..812eda50
 +      camera,
 +      ResolutionPreset.medium,
 +      enableAudio: false,
-+      imageFormatGroup: ImageFormatGroup.yuv420, // YUV420/NV12 on Android, iOS & macOS (camera_desktop 2.1+); BGRA on Linux/Windows
++      // yuv420 prevents the JPEG fallback on Android. On desktop,
++      // camera_desktop 3.0.0 honours yuv420 too (2-plane NV12 frames), so ask
++      // for BGRA there to keep the frames this sample has always used.
++      imageFormatGroup: (Platform.isAndroid || Platform.isIOS)
++          ? ImageFormatGroup.yuv420
++          : ImageFormatGroup.bgra8888,
 +    );
 +
 +    await controller.initialize();
@@ -4805,8 +4810,10 @@ index 00000000..812eda50
 +        : cameraAspectRatio;
 +
 +    final int turns = barQuarterTurns(_deviceOrientation);
-+    final bool mirrorOverlayHorizontally =
-+        (Platform.isAndroid && _isFrontCamera) || Platform.isWindows;
++    // Only Android front cameras need the overlay flipped. camera_desktop
++    // 3.0.0 mirrors Windows frames natively and no longer flips the
++    // preview, so Windows frames and preview agree, as on macOS and Linux.
++    final bool mirrorOverlayHorizontally = Platform.isAndroid && _isFrontCamera;
 +
 +    return Scaffold(
 +      body: Stack(
@@ -11030,7 +11037,7 @@ index 00000000..64ed6b63
 +}
 diff --git a/samples/litert/face_detection/flutter/pubspec.lock b/samples/litert/face_detection/flutter/pubspec.lock
 new file mode 100644
-index 00000000..f81485bc
+index 00000000..333635bc
 --- /dev/null
 +++ b/samples/litert/face_detection/flutter/pubspec.lock
 @@ -0,0 +1,346 @@
@@ -11081,10 +11088,10 @@ index 00000000..f81485bc
 +    dependency: "direct main"
 +    description:
 +      name: camera_desktop
-+      sha256: "280ce2b335f3a6d2bd4345c9906697d86de40065d52cd6090df28a8b52b32304"
++      sha256: "0df72a4ae00154bcbb33e98d697ecc2082f0e7bdea7424172b82a2a97eee0175"
 +      url: "https://pub.dev"
 +    source: hosted
-+    version: "2.0.0"
++    version: "3.0.0"
 +  camera_platform_interface:
 +    dependency: transitive
 +    description:
@@ -11280,10 +11287,10 @@ index 00000000..f81485bc
 +    dependency: "direct main"
 +    description:
 +      name: sensors_plus
-+      sha256: "89e2bfc3d883743539ce5774a2b93df61effde40ff958ecad78cd66b1a8b8d52"
++      sha256: "50a01f66846bff68de947bd5df225c3627c923c467f758867f3916350be059ac"
 +      url: "https://pub.dev"
 +    source: hosted
-+    version: "6.1.2"
++    version: "7.1.1"
 +  sensors_plus_platform_interface:
 +    dependency: transitive
 +    description:
@@ -11382,7 +11389,7 @@ index 00000000..f81485bc
 +  flutter: ">=3.44.0"
 diff --git a/samples/litert/face_detection/flutter/pubspec.yaml b/samples/litert/face_detection/flutter/pubspec.yaml
 new file mode 100644
-index 00000000..817b3b53
+index 00000000..86a72c38
 --- /dev/null
 +++ b/samples/litert/face_detection/flutter/pubspec.yaml
 @@ -0,0 +1,43 @@
@@ -11413,10 +11420,10 @@ index 00000000..817b3b53
 +    sdk: flutter
 +  camera: ^0.12.1
 +  # Desktop live-camera streaming (macOS AVFoundation, Linux GStreamer/V4L2, Windows Media Foundation).
-+  camera_desktop: ^2.0.0
++  camera_desktop: ^3.0.0
 +  flutter_litert: ^4.5.0
 +  # Device orientation for the mobile overlay and top bar rotation.
-+  sensors_plus: ^6.1.1
++  sensors_plus: ^7.1.1
 +  # Web live camera (getUserMedia, <video>, <canvas>).
 +  web: ^1.1.1
 +

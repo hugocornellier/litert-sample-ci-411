@@ -1,5 +1,5 @@
 diff --git a/.github/workflows/python_web_flutter_ci.yml b/.github/workflows/python_web_flutter_ci.yml
-index ae0a6ab1..e0680735 100644
+index ae0a6ab1..d0e61d30 100644
 --- a/.github/workflows/python_web_flutter_ci.yml
 +++ b/.github/workflows/python_web_flutter_ci.yml
 @@ -24,6 +24,7 @@ jobs:
@@ -20,7 +20,7 @@ index ae0a6ab1..e0680735 100644
  
    js-web-checks:
      name: "Web, Node & Community JS Checks"
-@@ -177,3 +181,42 @@ jobs:
+@@ -177,3 +181,62 @@ jobs:
            flutter pub get
            flutter analyze
            flutter test
@@ -55,12 +55,32 @@ index ae0a6ab1..e0680735 100644
 +          path: samples/litert/image_segmentation/flutter/.dart_tool/hooks_runner
 +          key: flutter-seg-hooks-${{ runner.os }}-${{ hashFiles('samples/litert/image_segmentation/flutter/pubspec.lock') }}
 +
-+      - name: Fetch model, analyze, test, and build web
++      - name: Fetch model and analyze
++        working-directory: samples/litert/image_segmentation/flutter
 +        run: |
-+          cd samples/litert/image_segmentation/flutter
 +          sh tool/fetch_models.sh
 +          flutter pub get
 +          flutter analyze
++
++      # A cold dartcv4 build hook downloads the OpenCV source from GitHub with
++      # no retry of its own, so build the native hook up to 3 times before
++      # running tests (never retrying the tests themselves).
++      - name: Build dartcv4 native hook
++        working-directory: samples/litert/image_segmentation/flutter
++        shell: bash
++        run: |
++          printf "import 'package:dartcv4/dartcv.dart' as cv;\nvoid main() { print(cv.openCvVersion()); }\n" > .dart_tool/warmup_cv.dart
++          trap 'rm -f .dart_tool/warmup_cv.dart' EXIT
++          for try in 1 2 3; do
++            dart run .dart_tool/warmup_cv.dart && break
++            if [ "$try" -eq 3 ]; then echo "::error::dartcv4 native hook build failed 3 times"; exit 1; fi
++            echo "::warning::dartcv4 native hook build attempt $try failed; retrying in 30 s"
++            sleep 30
++          done
++
++      - name: Test and build web
++        working-directory: samples/litert/image_segmentation/flutter
++        run: |
 +          flutter test
 +          flutter build web --release
 diff --git a/samples/litert/README.md b/samples/litert/README.md
