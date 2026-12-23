@@ -1,0 +1,155 @@
+name: Windows + Android Image Classification Rerun
+
+on:
+  push:
+    branches:
+      - ci/three-flutter-samples-win-and
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: three-flutter-samples-win-and-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASE_SHA: '82da6f88f89fe4f570ba4c9fec5bd572ca6152ef'
+
+jobs:
+  android-classification:
+    name: "Android Bundled + PlayServices (image_classification)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL || true
+          df -h .
+
+      - name: Checkout patches
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: self
+          persist-credentials: false
+
+      - name: Checkout upstream litert-samples base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: google-ai-edge/litert-samples
+          ref: ${{ env.BASE_SHA }}
+          path: ls
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitignore
+            /.github/workflows/
+            /samples/litert/README.md
+            /samples/litert/image_segmentation/README.md
+            /samples/litert/image_classification/README.md
+
+      - name: Apply image_classification patch
+        run: git -C ls apply "$GITHUB_WORKSPACE/self/patches/image_classification.patch"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6.0.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter from .fvmrc
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version-file: ls/samples/litert/image_classification/flutter/.fvmrc
+          channel: stable
+          cache: true
+
+      - name: Build Android release APK (default bundled runtime)
+        working-directory: ls/samples/litert/image_classification/flutter
+        run: |
+          sh tool/fetch_models.sh
+          flutter pub get
+          flutter build apk --release
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          ls -lh "$APK"
+          echo "=== Bundled native libs ==="
+          unzip -l "$APK" | grep -iE 'litert|dartcv|opencv' || true
+          echo "=== Model compression check (expect Stored) ==="
+          unzip -v "$APK" | grep -E 'assets/models/.*\.tflite$'
+          unzip -Z1 "$APK" | grep -q 'lib/arm64-v8a/libLiteRt.so'
+          unzip -Z1 "$APK" | grep -q 'lib/arm64-v8a/libLiteRtClGlAccelerator.so'
+
+      - name: Build Android release APK (flutterLitert.runtime=playServices)
+        working-directory: ls/samples/litert/image_classification/flutter
+        run: |
+          printf '\nflutterLitert.runtime=playServices\n' >> android/gradle.properties
+          flutter build apk --release
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          ls -lh "$APK"
+          echo "=== PlayServices native libs ==="
+          unzip -l "$APK" | grep -iE 'litert|dartcv|opencv' || true
+          if unzip -Z1 "$APK" | grep -q 'libLiteRt\.so'; then
+            echo "ERROR: playServices APK unexpectedly bundled libLiteRt.so"
+            exit 1
+          fi
+
+  windows:
+    name: "Windows Test + Release (${{ matrix.sample }})"
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [face_detection, image_segmentation, image_classification]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Disable CRLF conversion
+        run: git config --global core.autocrlf false
+
+      - name: Checkout patches
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: self
+          persist-credentials: false
+
+      - name: Checkout upstream litert-samples base into short path C:/s
+        run: |
+          rm -rf C:/s
+          git init C:/s
+          git -C C:/s remote add origin https://github.com/google-ai-edge/litert-samples.git
+          git -C C:/s sparse-checkout init --no-cone
+          cat <<'EOF' > C:/s/.git/info/sparse-checkout
+          /.gitignore
+          /.github/workflows/
+          /samples/litert/README.md
+          /samples/litert/image_segmentation/README.md
+          /samples/litert/image_classification/README.md
+          EOF
+          git -C C:/s fetch --depth 1 --filter=blob:none origin "$BASE_SHA"
+          git -C C:/s checkout FETCH_HEAD
+          git -C C:/s apply "$PWD/self/patches/${{ matrix.sample }}.patch"
+
+      - name: Set up Flutter (3.47.9 from .fvmrc)
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+
+      - name: Fetch models, analyze, test, build Windows release
+        working-directory: C:/s/samples/litert/${{ matrix.sample }}/flutter
+        run: |
+          # Stagger OpenCV downloads slightly to avoid GitHub codeload 429s.
+          if [ "${{ matrix.sample }}" = "image_classification" ]; then sleep 45; fi
+          grep -q '"3.47.9"' .fvmrc
+          sh tool/fetch_models.sh
+          sh tool/fetch_models.sh --check
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter config --enable-windows-desktop
+          flutter build windows --release
+          ls -lh build/windows/x64/runner/Release/
+          find build/windows/x64/runner/Release/ -iname '*litert*' -o -iname '*dartcv*'
